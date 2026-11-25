@@ -4,6 +4,8 @@
 //! memakai zstd sebagai satu-satunya algoritma yang berfungsi.
 
 pub mod compressor;
+pub mod detector;
+pub mod selector;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -53,17 +55,31 @@ impl Cli {
                 output,
                 level,
             } => {
-                let output = output
-                    .clone()
-                    .unwrap_or_else(|| default_compress_path(input));
-                compressor::compress_zstd(input, &output, *level)?;
-                report_sizes(input, &output);
-                println!(
-                    "Kompres berhasil: {} -> {}",
-                    input.display(),
-                    output.display()
-                );
-                Ok(())
+                let file_type = detector::detect(input)?;
+                let algorithm = selector::select(file_type);
+                match algorithm {
+                    selector::Algorithm::Store => {
+                        println!("Tipe terdeteksi: {:?} — data sudah terkompresi.", file_type);
+                        println!(
+                            "Kompresi dilewati (prinsip no-worse-than-original); tidak ada output dibuat."
+                        );
+                        Ok(())
+                    }
+                    selector::Algorithm::Zstd => {
+                        let output = output
+                            .clone()
+                            .unwrap_or_else(|| default_compress_path(input));
+                        compressor::compress_zstd(input, &output, *level)?;
+                        report_sizes(input, &output);
+                        println!(
+                            "Kompres berhasil (zstd, level {}): {} -> {}",
+                            level,
+                            input.display(),
+                            output.display()
+                        );
+                        Ok(())
+                    }
+                }
             }
             Commands::Decompress { input, output } => {
                 let output = output

@@ -6,10 +6,11 @@ Diperbarui setiap ada perubahan.
 
 ## Ringkasan Status
 
-- **Phase aktif:** Phase 0 (fondasi) — **selesai** ✅
-- **Phase berikutnya:** Phase 1 (deteksi tipe & seleksi adaptif)
-- **Kualitas:** build bersih, `cargo test` lolos, `cargo clippy` bersih
+- **Phase aktif:** Phase 1 (deteksi tipe & seleksi adaptif) — **selesai** ✅
+- **Phase berikutnya:** Phase 2 (format container `.dwce` + chunk)
+- **Kualitas:** build bersih, 9 test lolos (4 unit + 5 integrasi), `cargo clippy` bersih
 - **Hasil nyata:** 34.3MB log → 4.0MB (rasio **8.52:1**, hemat 88.3%)
+- **Perilaku adaptif:** JPEG/ZIP terdeteksi & kompresi dilewati (tidak membengkak) ✅
 
 ---
 
@@ -78,20 +79,76 @@ bukan kekurangan implementasi. Lihat `ARCHITECTURE.md` § "Prinsip Penting"
 
 ---
 
+## Phase 1 — Deteksi Tipe & Seleksi Adaptif (Selesai)
+
+### Tujuan
+DWCE mengenali jenis file (teks, gambar, arsip, biner) dan memilih algoritma
+secara adaptif. Data yang sudah terkompresi tidak dibuang waktunya
+(prinsip *no-worse-than-original*).
+
+### Yang Dibangun
+
+| File | Peran |
+|------|-------|
+| `src/detector.rs` | deteksi jenis file via magic bytes + heuristic teks |
+| `src/selector.rs` | matriks pemilihan algoritma per tipe (`Zstd` / `Store`) |
+| `tests/detection.rs` | 3 test integrasi perilaku adaptif via binary |
+| `src/lib.rs` | alur kompresi: detect → select → compress/skip |
+
+### Perilaku Adaptif
+
+| Jenis file terdeteksi | Algoritma | Hasil |
+|-----------------------|-----------|-------|
+| Teks / kode / log | `Zstd` | dikompresi (rasio bagus) |
+| Biner arbitrer | `Zstd` | dikompresi |
+| JPEG / PNG / GIF / ZIP / GZIP / BZIP2 / XZ / MP4 | `Store` | **dilewati**, tanpa output, file asli tidak diubah |
+
+### Verifikasi (Bukti Nyata)
+
+**1. Test otomatis — 9 test lolos** (4 unit + 5 integrasi):
+
+```
+running 4 tests (unit: detector + selector)  ... ok
+running 3 tests (tests/detection.rs)          ... ok
+running 2 tests (tests/roundtrip.rs)          ... ok
+```
+
+**2. Uji CLI end-to-end — perilaku adaptif:**
+
+```
+$ dwce compress foto.jpg
+Tipe terdeteksi: Jpeg — data sudah terkompresi.
+Kompresi dilewati (prinsip no-worse-than-original); tidak ada output dibuat.
+
+$ dwce compress arsip.zip
+Tipe terdeteksi: Zip — data sudah terkompresi.
+Kompresi dilewati (prinsip no-worse-than-original); tidak ada output dibuat.
+
+$ dwce compress dwce_test.log
+Ukuran: 34342337 -> 4028935 bytes (rasio 8.52:1, hemat 88.3%)
+Kompres berhasil (zstd, level 19): dwce_test.log -> dwce_test.log.zst
+```
+
+### Keputusan Desain
+
+- **Store tidak membuat output** — kalau data sudah terkompresi, DWCE
+  melapor dan berhenti, tidak menyalin atau mengubah apa pun. Lebih jujur
+  daripada membuat salinan yang tidak bisa didekompres.
+- **Detector baca sampel 4KB**, bukan seluruh file — murah dan cukup untuk
+  magic bytes + heuristic teks.
+- **Deteksi dipisah** menjadi `detect(path)` dan `detect_bytes(sample)`
+  supaya logika deteksi bisa diuji tanpa file di disk.
+
+---
+
 ## Backlog / Phase Berikutnya
-
-### Phase 1 — Deteksi Tipe & Seleksi Adaptif
-
-- [ ] `detector.rs`: deteksi jenis file via magic bytes + heuristic konten
-- [ ] `selector.rs`: matriks pemilihan algoritma per tipe
-- [ ] Fallback `store` untuk data yang sudah terkompresi (jangan membengkak)
-- [ ] Test: JPEG/PNG/ZIP harus disimpan mentah, bukan dikompres
 
 ### Phase 2 — Format Container `.dwce`
 
 - [ ] `container.rs`: header + index + chunks + footer
 - [ ] Campur algoritma dalam satu file
 - [ ] Checksum & hash SHA-256 untuk integritas
+- [ ] Integrasi `Store` sebagai chunk di dalam container (bukan skip)
 
 ### Phase 3 — Perfoma & Publikasi
 
@@ -108,3 +165,4 @@ bukan kekurangan implementasi. Lihat `ARCHITECTURE.md` § "Prinsip Penting"
 | Tanggal | Perubahan |
 |---------|-----------|
 | 2026-11-25 | Phase 0 selesai: fondasi CLI + zstd, test lolos, rasio 8.52:1 terverifikasi |
+| 2026-11-25 | Phase 1 selesai: deteksi tipe & seleksi adaptif, JPEG/ZIP dilewati, 9 test lolos |

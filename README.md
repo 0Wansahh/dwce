@@ -2,16 +2,19 @@
 
 CLI kompresi file adaptif multi-algoritma, ditulis dalam **Rust**.
 
-> **Status: Phase 0 (fondasi) selesai.** Satu algoritma (zstd) berfungsi penuh:
-> kompres & dekompres terverifikasi identik. Lihat `docs/DEVELOPMENT.md` untuk
+> **Status: Phase 1 (deteksi tipe & seleksi adaptif) selesai.** DWCE mengenali
+> jenis file dan memilih algoritma secara adaptif; data yang sudah terkompresi
+> dilewati agar tidak membengkak. Lihat `docs/DEVELOPMENT.md` untuk
 > perkembangan dan `docs/ARCHITECTURE.md` untuk desain.
 
 ## Fitur
 
-- **`compress`** — kompres file dengan zstd (level 1–22, default 19)
+- **`compress`** — deteksi tipe file, lalu kompres adaptif (zstd, level 1–22)
 - **`decompress`** — kembalikan file hasil kompresi
+- **Adaptif** — teks/log dikompresi; data sudah terkompresi (JPEG, PNG, ZIP,
+  MP4, ...) dilewati agar tidak membengkak (prinsip *no-worse-than-original*)
 - **Streaming** — file tidak dimuat penuh ke memori, aman untuk file besar
-- **Transparan** — selalu cetak ukuran asli, ukuran hasil, dan rasio kompresi
+- **Transparan** — selalu cetak tipe terdeteksi, ukuran asli, ukuran hasil, dan rasio
 
 ## Instalasi & Build
 
@@ -52,8 +55,8 @@ Dekompresi diverifikasi identik byte-per-byte (`cmp` tidak menemukan perbedaan).
 | Phase | Isi | Status |
 |-------|-----|--------|
 | 0 | Fondasi: CLI + zstd | ✅ Selesai |
-| 1 | Deteksi tipe file & pemilihan algoritma adaptif | ⏳ Berikutnya |
-| 2 | Format container `.dwce` (header + index + chunk) | ⏳ |
+| 1 | Deteksi tipe file & pemilihan algoritma adaptif | ✅ Selesai |
+| 2 | Format container `.dwce` (header + index + chunk) | ⏳ Berikutnya |
 | 3 | Paralelisme, kamus, dedup, benchmark, dokumentasi publik | ⏳ |
 
 ## Lisensi

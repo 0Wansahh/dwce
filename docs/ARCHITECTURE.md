@@ -61,13 +61,13 @@ src/
 ├── main.rs           # entry point (tipis, hanya memanggil library)
 ├── lib.rs            # root library + definisi CLI
 ├── compressor.rs     # lapisan algoritma (Phase 0: zstd)
-├── detector.rs       # deteksi tipe file (Phase 1)
-├── selector.rs       # pemilihan algoritma adaptif (Phase 1)
+├── detector.rs       # deteksi tipe file (Phase 1: magic bytes + heuristic) ✅
+├── selector.rs       # pemilihan algoritma adaptif (Phase 1: matriks) ✅
 └── container.rs      # format .dwce (Phase 2)
 ```
 
-> Phase 0 baru mengimplementasikan `compressor.rs`. `detector`, `selector`,
-> dan `container` menyusul sesuai roadmap — jangan dibuat sebagai file kosong
+> `compressor.rs`, `detector.rs`, dan `selector.rs` sudah diimplementasikan.
+> `container.rs` menyusul di Phase 2 — jangan dibuat sebagai file kosong
 > (menghindari *dead code*).
 
 ## Kandidat Algoritma
@@ -85,6 +85,6 @@ src/
 | Phase | Isi | Status |
 |-------|-----|--------|
 | 0 | Fondasi: CLI + zstd | ✅ Selesai |
-| 1 | Deteksi tipe & seleksi adaptif | ⏳ Berikutnya |
-| 2 | Format container `.dwce` + chunk | ⏳ |
+| 1 | Deteksi tipe & seleksi adaptif | ✅ Selesai |
+| 2 | Format container `.dwce` + chunk | ⏳ Berikutnya |
 | 3 | Paralelisme, kamus, dedup, benchmark, dokumentasi publik | ⏳ |
