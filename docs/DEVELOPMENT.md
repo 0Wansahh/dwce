@@ -6,11 +6,11 @@ Diperbarui setiap ada perubahan.
 
 ## Ringkasan Status
 
-- **Phase aktif:** Phase 1 (deteksi tipe & seleksi adaptif) — **selesai** ✅
-- **Phase berikutnya:** Phase 2 (format container `.dwce` + chunk)
-- **Kualitas:** build bersih, 9 test lolos (4 unit + 5 integrasi), `cargo clippy` bersih
-- **Hasil nyata:** 34.3MB log → 4.0MB (rasio **8.52:1**, hemat 88.3%)
-- **Perilaku adaptif:** JPEG/ZIP terdeteksi & kompresi dilewati (tidak membengkak) ✅
+- **Phase aktif:** Phase 2 (format container `.dwce`) — **selesai** ✅
+- **Phase berikutnya:** Phase 3 (paralelisme, kamus, dedup, benchmark, rilis)
+- **Kualitas:** build bersih, 12 test lolos (7 unit + 5 integrasi), `cargo clippy` bersih
+- **Hasil nyata:** 34.3MB log → 4.17MB (rasio **8.23:1**, hemat 87.9%), `cmp` identik ✓
+- **Integritas:** CRC32 per chunk + SHA-256 seluruh data, korupsi terdeteksi & ditolak ✅
 
 ---
 
@@ -141,18 +141,100 @@ Kompres berhasil (zstd, level 19): dwce_test.log -> dwce_test.log.zst
 
 ---
 
+## Phase 2 — Format Container `.dwce` (Selesai)
+
+### Tujuan
+DWCE punya format biner sendiri sehingga satu file hasil kompresi bisa
+menyimpan metadata, banyak chunk, campuran algoritma, dan integritas.
+
+### Tata Letak Format (little-endian)
+
+```text
+[ HEADER ]  "DWCE" + versi + ukuran_asli u64 + jumlah_chunk u32
+             + panjang_nama u16 + hash SHA-256 [32] + nama_file
+[ INDEX  ]  jumlah_chunk × 32 byte:
+             offset u64 | len_terkompresi u64 | len_asli u64
+             crc32 u32 | algo_id u8 | pad 3
+[ CHUNKS ]  data per chunk (0=store, 1=zstd — bisa campur per chunk)
+[ FOOTER ]  crc32 index u32 + "DWCE"
+```
+
+Dokumentasi lengkap ada di doc-comment `src/container.rs`.
+
+### Yang Dibangun
+
+| File | Peran |
+|------|-------|
+| `src/container.rs` | format `.dwce`: `compress_file` + `decompress_file` + 3 test unit |
+| `src/lib.rs` | CLI memakai container; output default `.dwce` |
+| `Cargo.toml` | + `sha2`, `crc32fast` |
+| `tests/roundtrip.rs` | roundtrip container teks & biner (identik) |
+| `tests/detection.rs` | perilaku adaptif diperbarui ke perilaku container |
+
+### Perilaku Baru (Perubahan dari Phase 1)
+
+- **Data sudah terkompresi → `store` di dalam container**, bukan lagi dilewati.
+  Sekarang `compress foto.jpg` menghasilkan `foto.jpg.dwce` berisi byte mentah
+  + metadata + integritas, dan tetap bisa didekompres.
+- **Overhead container kecil** (~94 byte: header + index + footer). Untuk file
+  kecil proporsinya lebih besar — itu harga yang wajar untuk integritas.
+- **`no-worse-than-original` di level chunk**: kalau sebuah chunk zstd ternyata
+  lebih besar dari aslinya, chunk itu disimpan mentah. File tetap tidak
+  membengkak secara signifikan.
+- **Output `.zst` Phase 0 disubstitusi** oleh `.dwce`. `compressor.rs` dihapus
+  (format mentah sudah usang); dekompresi sekarang hanya menerima `.dwce`.
+
+### Verifikasi (Bukti Nyata)
+
+**1. Test otomatis — 12 test lolos** (7 unit container + 3 deteksi + 2 roundtrip).
+
+**2. Kompres file log 34.3MB:**
+
+```
+$ dwce compress dwce_test.log
+Tipe terdeteksi: Text — algoritma: zstd
+Ukuran: 34348909 -> 4172307 bytes (rasio 8.23:1, hemat 87.9%)
+Chunk: 9
+Kompres berhasil: ... -> ...dwce
+
+$ dwce decompress ...dwce -o restored && cmp dwce_test.log restored  # IDENTIK ✓
+```
+
+**3. Data sudah terkompresi (JPEG) disimpan mentah:**
+
+```
+$ dwce compress foto.jpg
+Tipe terdeteksi: Jpeg — algoritma: store
+Ukuran: 524292 -> 524386 bytes (rasio 1.00:1, hemat -0.0%)   # hanya +94 byte overhead
+```
+
+**4. Korupsi terdeteksi:**
+
+```
+$ dwce decompress korup.dwce -o out
+Error: gagal dekompres chunk zstd: Data corruption detected   # exit 1
+```
+
+### Keputusan Desain
+
+- **Index di depan, chunk menyusul**: `chunk_count` dihitung dari ukuran asli
+  (`ceil(size / CHUNK_SIZE)`), jadi header & index bisa ditulis dulu, lalu
+  chunk, lalu hash & index dipatch (seek balik). Satu pass atas data, memori
+  terbatas ke `CHUNK_SIZE`.
+- **CRC32 per chunk + SHA-256 seluruh data**: CRC cepat mendeteksi chunk mana
+  rusak; SHA-256 menjamin integritas total. Dua lapis, tidak saling ganti.
+- **`CHUNK_SIZE = 4 MiB`**: keseimbangan rasio vs paralelisme (Phase 3
+  memakai chunk sebagai unit paralel).
+- **Nama file asli disimpan di header** — dekompres tanpa `-o` mengembalikan
+  nama asli (roundtrip yang rapi).
+
+---
+
 ## Backlog / Phase Berikutnya
-
-### Phase 2 — Format Container `.dwce`
-
-- [ ] `container.rs`: header + index + chunks + footer
-- [ ] Campur algoritma dalam satu file
-- [ ] Checksum & hash SHA-256 untuk integritas
-- [ ] Integrasi `Store` sebagai chunk di dalam container (bukan skip)
 
 ### Phase 3 — Perfoma & Publikasi
 
-- [ ] Paralelisme chunk (`rayon`)
+- [ ] Paralelisme chunk (`rayon`) — satu chunk per thread
 - [ ] Kamus terlatih untuk file kecil
 - [ ] Dedup blok duplikat
 - [ ] Benchmark + angka rasio nyata di README
@@ -166,3 +248,4 @@ Kompres berhasil (zstd, level 19): dwce_test.log -> dwce_test.log.zst
 |---------|-----------|
 | 2026-11-25 | Phase 0 selesai: fondasi CLI + zstd, test lolos, rasio 8.52:1 terverifikasi |
 | 2026-11-25 | Phase 1 selesai: deteksi tipe & seleksi adaptif, JPEG/ZIP dilewati, 9 test lolos |
+| 2026-11-25 | Phase 2 selesai: format container `.dwce` (header+index+chunk+footer), CRC32+SHA-256, store jadi chunk, 12 test lolos |

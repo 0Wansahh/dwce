@@ -9,6 +9,8 @@ authors = ["wansahh"]
 clap = { version = "4", features = ["derive"] }
 zstd = "0.13"
 anyhow = "1"
+sha2 = "0.10"
+crc32fast = "1"
 
 [dev-dependencies]
 tempfile = "3"

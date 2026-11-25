@@ -1,4 +1,4 @@
-//! Test integrasi: kompres lalu dekompres harus mengembalikan data asli.
+//! Test integrasi: kompres container lalu dekompres harus mengembalikan data asli.
 
 use std::fs;
 use tempfile::tempdir;
@@ -7,15 +7,15 @@ use tempfile::tempdir;
 fn compress_decompress_roundtrip_text() {
     let dir = tempdir().unwrap();
     let input = dir.path().join("data.txt");
-    let compressed = dir.path().join("data.txt.zst");
-    let restored = dir.path().join("restored.txt");
+    let compressed = dir.path().join("data.txt.dwce");
 
     // Data teks berulang — representatif untuk file log/kode.
     let content = "DWCE roundtrip test\n".repeat(10_000);
     fs::write(&input, &content).unwrap();
 
-    dwce::compressor::compress_zstd(&input, &compressed, 19).unwrap();
-    dwce::compressor::decompress_zstd(&compressed, &restored).unwrap();
+    dwce::container::compress_file(&input, &compressed, dwce::selector::Algorithm::Zstd, 19)
+        .unwrap();
+    let restored = dwce::container::decompress_file(&compressed, None).unwrap();
 
     let restored_content = fs::read_to_string(&restored).unwrap();
     assert_eq!(
@@ -28,8 +28,7 @@ fn compress_decompress_roundtrip_text() {
 fn compress_decompress_roundtrip_binary() {
     let dir = tempdir().unwrap();
     let input = dir.path().join("data.bin");
-    let compressed = dir.path().join("data.bin.zst");
-    let restored = dir.path().join("restored.bin");
+    let compressed = dir.path().join("data.bin.dwce");
 
     // Data biner pseudo-acak — uji bahwa byte non-teks ikut terjaga.
     let content: Vec<u8> = (0..100_000u32)
@@ -37,8 +36,9 @@ fn compress_decompress_roundtrip_binary() {
         .collect();
     fs::write(&input, &content).unwrap();
 
-    dwce::compressor::compress_zstd(&input, &compressed, 19).unwrap();
-    dwce::compressor::decompress_zstd(&compressed, &restored).unwrap();
+    dwce::container::compress_file(&input, &compressed, dwce::selector::Algorithm::Zstd, 19)
+        .unwrap();
+    let restored = dwce::container::decompress_file(&compressed, None).unwrap();
 
     let restored_content = fs::read(&restored).unwrap();
     assert_eq!(

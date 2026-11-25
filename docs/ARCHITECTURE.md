@@ -18,8 +18,8 @@ membungkusnya dalam satu format container.
 │ Pilih algoritma per tipe      │  → zstd? brotli? lzma? store? (matriks)
 └──────────────┬───────────────┘
 ┌─ 3. COMPRESSOR ──────────────┐
-│ Pecah file jadi chunk,        │  → paralel (rayon), checksum per chunk
-│ kompres per chunk             │
+│ Pecah file jadi chunk,        │  → serial dulu (Phase 3: paralel rayon),
+│ kompres per chunk             │    checksum per chunk
 └──────────────┬───────────────┘
 ┌─ 4. CONTAINER ───────────────┐
 │ Tulis format .dwce           │  → header + index + chunks + footer
@@ -46,29 +46,28 @@ membungkusnya dalam satu format container.
 ```
 
 Manfaat format ini:
-- **Campur algoritma** dalam satu file (chunk A pakai zstd, chunk B pakai lzma).
+- **Campur algoritma** dalam satu file (chunk A pakai zstd, chunk B pakai store).
 - **Dekompresi parsial** — baca chunk tertentu tanpa membuka seluruh file
   (fondasi untuk *random access* di masa depan).
-- **Deteksi korupsi** lewat checksum dan hash.
+- **Deteksi korupsi** lewat checksum per chunk dan hash SHA-256.
 
-> **Catatan Phase 0:** output saat ini masih *raw zstd stream* dengan ekstensi
-> `.zst`. Format container `.dwce` di atas baru diimplementasikan di Phase 2.
+> **Status:** format `.dwce` sudah diimplementasikan di `src/container.rs`
+> (Phase 2). Output CLI sekarang `.dwce`, menggantikan raw `.zst` Phase 0.
 
 ## Struktur Modul yang Direncanakan
 
 ```
 src/
 ├── main.rs           # entry point (tipis, hanya memanggil library)
-├── lib.rs            # root library + definisi CLI
-├── compressor.rs     # lapisan algoritma (Phase 0: zstd)
-├── detector.rs       # deteksi tipe file (Phase 1: magic bytes + heuristic) ✅
-├── selector.rs       # pemilihan algoritma adaptif (Phase 1: matriks) ✅
-└── container.rs      # format .dwce (Phase 2)
+├── lib.rs            # root library + definisi CLI + alur
+├── detector.rs       # deteksi tipe file (magic bytes + heuristic) ✅
+├── selector.rs       # pemilihan algoritma adaptif (matriks) ✅
+└── container.rs      # format .dwce: header + index + chunks + footer ✅
 ```
 
-> `compressor.rs`, `detector.rs`, dan `selector.rs` sudah diimplementasikan.
-> `container.rs` menyusul di Phase 2 — jangan dibuat sebagai file kosong
-> (menghindari *dead code*).
+> Semua modul sudah diimplementasikan. `detector` dan `selector` berasal dari
+> Phase 1; `container` dari Phase 2 (menggantikan `compressor.rs` Phase 0 yang
+> menghasilkan `.zst` mentah). Tidak ada file kosong / *dead code*.
 
 ## Kandidat Algoritma
 
@@ -86,5 +85,5 @@ src/
 |-------|-----|--------|
 | 0 | Fondasi: CLI + zstd | ✅ Selesai |
 | 1 | Deteksi tipe & seleksi adaptif | ✅ Selesai |
-| 2 | Format container `.dwce` + chunk | ⏳ Berikutnya |
-| 3 | Paralelisme, kamus, dedup, benchmark, dokumentasi publik | ⏳ |
+| 2 | Format container `.dwce` + chunk | ✅ Selesai |
+| 3 | Paralelisme, kamus, dedup, benchmark, dokumentasi publik | ⏳ Berikutnya |

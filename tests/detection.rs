@@ -4,13 +4,14 @@ use std::fs;
 use std::process::Command;
 use tempfile::tempdir;
 
-/// Kompres file yang sudah terkompresi (JPEG) harus dilewati, tanpa output.
+/// Kompres file yang sudah terkompresi (JPEG): disimpan mentah (Store)
+/// di dalam container, tanpa mencoba mengompresinya, dan tetap bisa didekompres.
 #[test]
-fn compress_already_compressed_is_skipped() {
+fn compress_already_compressed_stored_raw() {
     let dir = tempdir().unwrap();
     let input = dir.path().join("photo.jpg");
     let mut content = vec![0xFF, 0xD8, 0xFF, 0xE0]; // magic bytes JPEG
-    content.extend_from_slice(&[0u8; 128]);
+    content.extend_from_slice(&[0xAB; 4096]);
     fs::write(&input, &content).unwrap();
 
     let out = Command::new(env!("CARGO_BIN_EXE_dwce"))
@@ -21,14 +22,23 @@ fn compress_already_compressed_is_skipped() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("sudah terkompresi"),
-        "harus melaporkan bahwa data sudah terkompresi, dapat: {stdout}"
+        stdout.contains("Jpeg"),
+        "harus melaporkan tipe Jpeg, dapat: {stdout}"
     );
-    // Tidak boleh ada file output yang dibuat.
-    assert!(!dir.path().join("photo.jpg.zst").exists());
+    assert!(
+        stdout.contains("store"),
+        "harus memakai store, dapat: {stdout}"
+    );
+
+    // Container harus dibuat dan isinya identik setelah didekompres.
+    let container = dir.path().join("photo.jpg.dwce");
+    assert!(container.exists(), "container harus dibuat");
+    let restored = dir.path().join("photo_out.jpg");
+    dwce::container::decompress_file(&container, Some(&restored)).unwrap();
+    assert_eq!(fs::read(&restored).unwrap(), content, "isi harus identik");
 }
 
-/// Kompres file teks tetap menghasilkan output .zst.
+/// Kompres file teks tetap menghasilkan output .dwce.
 #[test]
 fn compress_text_produces_output() {
     let dir = tempdir().unwrap();
@@ -43,7 +53,7 @@ fn compress_text_produces_output() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Kompres berhasil"), "dapat: {stdout}");
-    assert!(dir.path().join("log.txt.zst").exists());
+    assert!(dir.path().join("log.txt.dwce").exists());
 }
 
 /// Deteksi dari path file nyata.
