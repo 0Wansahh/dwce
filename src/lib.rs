@@ -35,6 +35,9 @@ enum Commands {
         /// Level kompresi zstd (1 = cepat, 22 = maksimal). Default: 19.
         #[arg(short, long, default_value_t = 19, value_parser = clap::value_parser!(i32).range(1..=22))]
         level: i32,
+        /// Jumlah thread kompresi paralel. Default: semua core.
+        #[arg(short, long, default_value_t = default_jobs())]
+        jobs: usize,
     },
     /// Dekompres container .dwce.
     Decompress {
@@ -54,13 +57,14 @@ impl Cli {
                 input,
                 output,
                 level,
+                jobs,
             } => {
                 let file_type = detector::detect(input)?;
                 let algorithm = selector::select(file_type);
                 let output = output
                     .clone()
                     .unwrap_or_else(|| default_compress_path(input));
-                let report = container::compress_file(input, &output, algorithm, *level)?;
+                let report = container::compress_file(input, &output, algorithm, *level, *jobs)?;
 
                 println!(
                     "Tipe terdeteksi: {:?} — algoritma: {}",
@@ -75,6 +79,7 @@ impl Cli {
                 } else {
                     println!("Chunk: {}", report.chunk_count);
                 }
+                println!("Thread: {jobs}");
                 println!(
                     "Kompres berhasil: {} -> {}",
                     input.display(),
@@ -96,6 +101,13 @@ impl Cli {
             }
         }
     }
+}
+
+/// Jumlah thread default: semua core logis (minimal 1).
+fn default_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
 }
 
 /// Path output default untuk kompresi: nama input + ".dwce".

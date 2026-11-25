@@ -19,6 +19,7 @@
 //! saat dekompresi — satu bit rusak pun terdeteksi.
 
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -56,11 +57,17 @@ pub struct CompressReport {
 /// `algo_id` sendiri, sehingga format mendukung pencampuran algoritma; dan
 /// jika sebuah chunk zstd ternyata lebih besar dari aslinya, chunk itu
 /// disimpan mentah (prinsip *no-worse-than-original* di level chunk).
+///
+/// Kompresi **paralel per gelombang** (`jobs` thread): chunk dibaca dalam
+/// gelombang (`jobs` chunk per gelombang), dikompres paralel, lalu ditulis
+/// berurutan. Urutan byte identik dengan kompresi serial — hanya lebih cepat.
+/// Memori terbatas ke `jobs × CHUNK_SIZE`.
 pub fn compress_file(
     input: &Path,
     output: &Path,
     algorithm: Algorithm,
     level: i32,
+    jobs: usize,
 ) -> Result<CompressReport> {
     let original_size = std::fs::metadata(input)?.len();
     let chunk_count = if original_size == 0 {
@@ -93,55 +100,71 @@ pub fn compress_file(
     // Index placeholder (diisi nanti setelah offset chunk diketahui).
     out.write_all(&vec![0u8; index_size])?;
 
-    // Baca & kompres per chunk.
-    let mut index = Vec::with_capacity(chunk_count as usize * INDEX_ENTRY);
-    let mut hasher = Sha256::new();
-    let mut reader = BufReader::new(File::open(input)?);
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut offset = data_start;
-    let mut stored_chunks: u32 = 0;
+    // Kompresi paralel: gelombang `jobs` chunk, dikompres di thread pool,
+    // ditulis berurutan agar hasil identik dengan serial.
+    let jobs = jobs.max(1);
+    let wave = jobs; // satu chunk per thread per gelombang
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build()
+        .context("gagal membuat thread pool")?;
 
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        let chunk = &buf[..n];
-        hasher.update(chunk);
-        let uncompressed_len = n as u64;
+    let reader = BufReader::new(File::open(input)?);
+    let index = Vec::with_capacity(chunk_count as usize * INDEX_ENTRY);
+    let hasher = Sha256::new();
+    let offset = data_start;
+    let stored_chunks: u32 = 0;
 
-        let (compressed_data, compressed_len, algo_id) = match algorithm {
-            Algorithm::Store => {
-                stored_chunks += 1;
-                (chunk.to_vec(), uncompressed_len, ALGO_STORE)
-            }
-            Algorithm::Zstd => {
-                let compressed =
-                    zstd::stream::encode_all(chunk, level).context("gagal kompres chunk zstd")?;
-                let len = compressed.len() as u64;
-                if len >= uncompressed_len {
-                    // Tidak membengkak: simpan mentah.
-                    stored_chunks += 1;
-                    (chunk.to_vec(), uncompressed_len, ALGO_STORE)
-                } else {
-                    (compressed, len, ALGO_ZSTD)
+    let (mut out, hasher, index, stored_chunks, offset) = pool.install(|| {
+        let mut reader = reader;
+        let mut out = out;
+        let mut hasher = hasher;
+        let mut index = index;
+        let mut offset = offset;
+        let mut stored_chunks = stored_chunks;
+        let mut buf = vec![0u8; CHUNK_SIZE];
+
+        loop {
+            // Baca sampai `wave` chunk (atau habis).
+            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(wave);
+            while batch.len() < wave {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
                 }
+                hasher.update(&buf[..n]);
+                batch.push(buf[..n].to_vec());
             }
-        };
+            if batch.is_empty() {
+                break;
+            }
 
-        let crc = crc32fast::hash(chunk);
-        out.write_all(&compressed_data)?;
+            // Kompres semua chunk dalam gelombang ini secara paralel,
+            // hasilnya tetap dalam urutan asli (rayon menjaga urutan).
+            let results: Vec<(Vec<u8>, u64, u64, u8, u32)> = batch
+                .par_iter()
+                .map(|chunk| compress_chunk(chunk, algorithm, level))
+                .collect::<Result<_>>()?;
 
-        let mut entry = [0u8; INDEX_ENTRY];
-        entry[0..8].copy_from_slice(&offset.to_le_bytes());
-        entry[8..16].copy_from_slice(&compressed_len.to_le_bytes());
-        entry[16..24].copy_from_slice(&uncompressed_len.to_le_bytes());
-        entry[24..28].copy_from_slice(&crc.to_le_bytes());
-        entry[28] = algo_id;
-        index.extend_from_slice(&entry);
+            for (compressed_data, compressed_len, uncompressed_len, algo_id, crc) in results {
+                out.write_all(&compressed_data)?;
 
-        offset += compressed_len;
-    }
+                let mut entry = [0u8; INDEX_ENTRY];
+                entry[0..8].copy_from_slice(&offset.to_le_bytes());
+                entry[8..16].copy_from_slice(&compressed_len.to_le_bytes());
+                entry[16..24].copy_from_slice(&uncompressed_len.to_le_bytes());
+                entry[24..28].copy_from_slice(&crc.to_le_bytes());
+                entry[28] = algo_id;
+                index.extend_from_slice(&entry);
+
+                if algo_id == ALGO_STORE {
+                    stored_chunks += 1;
+                }
+                offset += compressed_len;
+            }
+        }
+        Ok::<_, anyhow::Error>((out, hasher, index, stored_chunks, offset))
+    })?;
 
     // Patch hash di header + tulis index yang sebenarnya.
     let hash = hasher.finalize();
@@ -167,6 +190,45 @@ pub fn compress_file(
         chunk_count,
         stored_chunks,
     })
+}
+
+/// Kompres satu chunk dengan algoritma yang dipilih.
+///
+/// Mengembalikan `(data_terkompresi, len_terkompresi, len_asli, algo_id, crc32_asli)`.
+/// Untuk `Zstd`, kalau hasilnya lebih besar dari aslinya, simpan mentah.
+fn compress_chunk(
+    chunk: &[u8],
+    algorithm: Algorithm,
+    level: i32,
+) -> Result<(Vec<u8>, u64, u64, u8, u32)> {
+    let uncompressed_len = chunk.len() as u64;
+    let crc = crc32fast::hash(chunk);
+    match algorithm {
+        Algorithm::Store => Ok((
+            chunk.to_vec(),
+            uncompressed_len,
+            uncompressed_len,
+            ALGO_STORE,
+            crc,
+        )),
+        Algorithm::Zstd => {
+            let compressed =
+                zstd::stream::encode_all(chunk, level).context("gagal kompres chunk zstd")?;
+            let len = compressed.len() as u64;
+            if len >= uncompressed_len {
+                // Tidak membengkak: simpan mentah.
+                Ok((
+                    chunk.to_vec(),
+                    uncompressed_len,
+                    uncompressed_len,
+                    ALGO_STORE,
+                    crc,
+                ))
+            } else {
+                Ok((compressed, len, uncompressed_len, ALGO_ZSTD, crc))
+            }
+        }
+    }
 }
 
 /// Dekompres container `.dwce` ke `output`. Kalau `output` `None`, pakai nama
@@ -294,7 +356,7 @@ mod tests {
         std::fs::write(&input, &data).unwrap();
 
         let container = dir.path().join("big.txt.dwce");
-        let report = compress_file(&input, &container, Algorithm::Zstd, 19).unwrap();
+        let report = compress_file(&input, &container, Algorithm::Zstd, 19, 4).unwrap();
         assert!(report.chunk_count > 1, "harus lebih dari satu chunk");
         assert!(report.compressed_size < report.original_size);
 
@@ -313,7 +375,7 @@ mod tests {
         std::fs::write(&input, &data).unwrap();
 
         let container = dir.path().join("photo.jpg.dwce");
-        let report = compress_file(&input, &container, Algorithm::Store, 19).unwrap();
+        let report = compress_file(&input, &container, Algorithm::Store, 19, 4).unwrap();
         assert_eq!(report.stored_chunks, report.chunk_count);
 
         let out = decompress_file(&container, None).unwrap();
@@ -327,7 +389,7 @@ mod tests {
         let input = dir.path().join("data.txt");
         std::fs::write(&input, "isi penting yang tidak boleh rusak\n".repeat(1000)).unwrap();
         let container = dir.path().join("data.txt.dwce");
-        compress_file(&input, &container, Algorithm::Zstd, 19).unwrap();
+        compress_file(&input, &container, Algorithm::Zstd, 19, 4).unwrap();
 
         // Korupsi byte di tengah data chunk.
         let mut bytes = std::fs::read(&container).unwrap();

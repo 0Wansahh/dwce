@@ -8,6 +8,7 @@ authors = ["wansahh"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 zstd = "0.13"
+rayon = "1.10"
 anyhow = "1"
 sha2 = "0.10"
 crc32fast = "1"

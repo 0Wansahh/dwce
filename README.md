@@ -2,15 +2,19 @@
 
 CLI kompresi file adaptif multi-algoritma, ditulis dalam **Rust**.
 
-> **Status: Phase 2 (format container `.dwce`) selesai.** DWCE mengenali jenis
-> file, memilih algoritma secara adaptif, dan membungkus hasilnya dalam satu
-> container dengan integritas (CRC32 per chunk + SHA-256). Lihat
-> `docs/DEVELOPMENT.md` untuk perkembangan dan `docs/ARCHITECTURE.md` untuk desain.
+> **Status: Phase 3 (paralelisme & benchmark) selesai.** DWCE mengenali jenis
+> file, memilih algoritma secara adaptif, membungkus hasilnya dalam satu
+> container dengan integritas (CRC32 per chunk + SHA-256), dan mengompresi
+> chunk secara paralel (output deterministik, byte-identik dengan serial).
+> Lihat `docs/DEVELOPMENT.md` untuk perkembangan dan `docs/ARCHITECTURE.md`
+> untuk desain.
 
 ## Fitur
 
 - **`compress`** — deteksi tipe file, lalu kompres adaptif (zstd, level 1–22)
 - **`decompress`** — kembalikan file hasil kompresi, terverifikasi SHA-256
+- **Paralel** — kompresi chunk paralel (`--jobs N`, default semua core);
+  output byte-identik dengan serial
 - **Adaptif** — teks/log dikompresi; data sudah terkompresi (JPEG, PNG, ZIP,
   MP4, ...) disimpan mentah di dalam container (prinsip *no-worse-than-original*)
 - **Format `.dwce`** — header + index + chunk + footer; mendukung campuran
@@ -40,6 +44,10 @@ dwce compress file.txt --level 22
 # Tentukan output sendiri
 dwce compress file.txt -o hasil.dwce
 
+# Paralel: tentukan jumlah thread (default: semua core)
+dwce compress file.txt --jobs 8
+dwce compress file.txt -j 8
+
 # Dekompres (output default: nama file asli yang tersimpan di header)
 dwce decompress file.txt.dwce
 
@@ -47,15 +55,16 @@ dwce decompress file.txt.dwce
 dwce decompress file.txt.dwce -o restored.txt
 ```
 
-## Contoh Hasil (Phase 2)
+## Contoh Hasil (Phase 3)
 
-**Kompres file log 34.3MB:**
+**Kompres file log 34.3MB (paralel, 8 thread):**
 
 ```
-$ dwce compress dwce_test.log
+$ dwce compress dwce_test.log -j 8
 Tipe terdeteksi: Text — algoritma: zstd
 Ukuran: 34348909 -> 4172307 bytes (rasio 8.23:1, hemat 87.9%)
 Chunk: 9
+Thread: 8
 Kompres berhasil: dwce_test.log -> dwce_test.log.dwce
 ```
 
@@ -70,6 +79,10 @@ Ukuran: 524292 -> 524386 bytes (rasio 1.00:1, hemat -0.0%)   # hanya +94 byte ov
 Dekompresi diverifikasi identik byte-per-byte (`cmp` tidak menemukan perbedaan),
 dan korupsi pada container ditolak (exit 1).
 
+**Paralelisme terukur (200MB, 4 core):** 6.04s (`-j1`) → 3.18s (`-j4`), **1.9×
+lebih cepat**, memori 96MB → 366MB (konteks zstd per thread). Hasil `-j1` dan
+`-j4` **byte-identik** (`cmp`).
+
 ## Roadmap
 
 | Phase | Isi | Status |
@@ -77,7 +90,8 @@ dan korupsi pada container ditolak (exit 1).
 | 0 | Fondasi: CLI + zstd | ✅ Selesai |
 | 1 | Deteksi tipe file & pemilihan algoritma adaptif | ✅ Selesai |
 | 2 | Format container `.dwce` (header + index + chunk) | ✅ Selesai |
-| 3 | Paralelisme, kamus, dedup, benchmark, dokumentasi publik | ⏳ Berikutnya |
+| 3 | Paralelisme chunk, benchmark, dokumentasi publik | ✅ Selesai |
+| 4 | Kamus terlatih, dedup blok, paralelisme dekompresi | ⏳ Berikutnya |
 
 ## Lisensi
 

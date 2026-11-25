@@ -1,0 +1,32 @@
+# Changelog
+
+Semua perubahan penting tercatat di sini, mengikuti [Keep a Changelog](https://keepachangelog.com/).
+Format: [SemVer](https://semver.org/).
+
+## [0.3.0] — 2026-11-25
+
+### Added
+- Kompresi paralel chunk dengan `rayon` (`--jobs N`, `-j`), default semua core.
+- Flag CLI `--jobs` dengan helper `default_jobs()`.
+- Bukti determinisme: output paralel byte-identik dengan serial (`cmp`).
+
+### Changed
+- `compress_file` kini menerima argumen `jobs` (kompresi paralel).
+- `compress_chunk` mengembalikan `(data, len, len_asli, algo_id, crc)`.
+
+### Benchmark (4 core, 200MB)
+- `-j1`: 6.04s, RSS 96MB → `-j4`: 3.18s, RSS 366MB (1.9× lebih cepat).
+
+## [0.2.0] — 2026-11-25
+
+### Added
+- Format container `.dwce`: header + index + chunk + footer.
+- Deteksi korupsi: CRC32 per chunk + SHA-256 seluruh data.
+- Data yang tidak terkompresi (store) dibungkus apa adanya (no-worse-than-original).
+- Test unit & integrasi untuk roundtrip dan korupsi.
+
+## [0.1.0] — 2026-11-25
+
+### Added
+- Fondasi CLI (`compress` / `decompress`) dengan zstd.
+- Deteksi tipe file (magic bytes + heuristic) dan pemilihan algoritma adaptif.

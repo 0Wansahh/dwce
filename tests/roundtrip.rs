@@ -13,7 +13,7 @@ fn compress_decompress_roundtrip_text() {
     let content = "DWCE roundtrip test\n".repeat(10_000);
     fs::write(&input, &content).unwrap();
 
-    dwce::container::compress_file(&input, &compressed, dwce::selector::Algorithm::Zstd, 19)
+    dwce::container::compress_file(&input, &compressed, dwce::selector::Algorithm::Zstd, 19, 4)
         .unwrap();
     let restored = dwce::container::decompress_file(&compressed, None).unwrap();
 
@@ -36,7 +36,7 @@ fn compress_decompress_roundtrip_binary() {
         .collect();
     fs::write(&input, &content).unwrap();
 
-    dwce::container::compress_file(&input, &compressed, dwce::selector::Algorithm::Zstd, 19)
+    dwce::container::compress_file(&input, &compressed, dwce::selector::Algorithm::Zstd, 19, 4)
         .unwrap();
     let restored = dwce::container::decompress_file(&compressed, None).unwrap();
 

@@ -6,11 +6,12 @@ Diperbarui setiap ada perubahan.
 
 ## Ringkasan Status
 
-- **Phase aktif:** Phase 2 (format container `.dwce`) — **selesai** ✅
-- **Phase berikutnya:** Phase 3 (paralelisme, kamus, dedup, benchmark, rilis)
+- **Phase aktif:** Phase 3 (paralelisme, benchmark, persiapan rilis) — **selesai** ✅
+- **Phase berikutnya:** Phase 4 (kamus terlatih & dedup blok)
 - **Kualitas:** build bersih, 12 test lolos (7 unit + 5 integrasi), `cargo clippy` bersih
 - **Hasil nyata:** 34.3MB log → 4.17MB (rasio **8.23:1**, hemat 87.9%), `cmp` identik ✓
 - **Integritas:** CRC32 per chunk + SHA-256 seluruh data, korupsi terdeteksi & ditolak ✅
+- **Paralelisme:** kompresi 200MB 1.9× lebih cepat (6.04s → 3.18s, 4 core), hasil byte-identik ✅
 
 ---
 
@@ -230,15 +231,64 @@ Error: gagal dekompres chunk zstd: Data corruption detected   # exit 1
 
 ---
 
+## Phase 3 — Paralelisme & Benchmark
+
+### Yang Dibangun
+
+- **Kompresi paralel chunk** (`src/container.rs`): `rayon` thread pool dengan
+  `--jobs N` (default: semua core, `-j`). Data dibaca berurutan dalam **wave**
+  sebesar `jobs` chunk, di-parallel-kan lewat `par_iter()`, hasil ditulis
+  berurutan. Output **byte-identik** dengan serial — tidak ada non-determinisme.
+- **Flag CLI** `--jobs` (`src/lib.rs`) dengan helper `default_jobs()`.
+- **Test**: unit (kompres/dekompres roundtrip, store mentah, korupsi) +
+  integrasi (roundtrip kecil & biner), semuanya lolos.
+
+### Bukti Nyata (diukur di mesin ini, 4 core)
+
+```
+$ nproc
+4
+
+# Kompresi 200MB data repetitif (worst-case uji kecepatan):
+$ dwce compress big.log -j1   # 6.04s, RSS 96MB
+$ dwce compress big.log -j4   # 3.18s, RSS 366MB   → 1.9× lebih cepat
+
+# Hasil paralel vs serial byte-identik:
+$ cmp serial.dwce parallel.dwce && echo IDENTIK ✓
+```
+
+| Ukuran | `-j1` | `-j4` | Speedup | Memori `-j1` → `-j4` |
+|--------|-------|-------|---------|----------------------|
+| 200MB  | 6.04s | 3.18s | **1.9×** | 96MB → 366MB |
+
+### Keputusan Desain & Trade-off
+
+- **Memori naik seiring thread**: setiap thread mengalokasikan konteks zstd
+  sendiri (window + working memory). Untuk level tinggi dan file besar, ini
+  memang membengkak (200MB → 366MB RSS di 4 thread). Trade-off yang wajar
+  untuk kecepatan; pengguna bisa membatasi dengan `--jobs`.
+- **File kecil**: paralelisme tidak membantu (pool + wave overhead), tapi juga
+  tidak merugikan — satu wave tetap satu pass. Default `--jobs` aman.
+- **Chunk sebagai unit paralel** (`CHUNK_SIZE = 4 MiB`): jumlah chunk = ukuran
+  / 4MiB. File < 4MiB praktis serial; file besar mendapat speedup nyata.
+- **Kamus terlatih & dedup blok** **ditunda ke Phase 4**: kamus membutuhkan
+  training set representatif + format header baru (breaking change), dan
+  dedup butuh index hash blok. Menambah keduanya sekarang akan mengubah format
+  `.dwce` yang baru saja stabil — lebih baik stabilkan dulu, rilis, lalu
+  tambahkan fitur sebagai evolusi format.
+- **Paralelisme dekompresi** belum diterapkan (dekompresi zstd sudah cepat dan
+  biasanya terikat I/O); bisa jadi Phase 4 jika perlu.
+
+---
+
 ## Backlog / Phase Berikutnya
 
-### Phase 3 — Perfoma & Publikasi
+### Phase 4 — Kamus & Dedup
 
-- [ ] Paralelisme chunk (`rayon`) — satu chunk per thread
-- [ ] Kamus terlatih untuk file kecil
-- [ ] Dedup blok duplikat
-- [ ] Benchmark + angka rasio nyata di README
-- [ ] Dokumentasi publik, semver, rilis binary
+- [ ] Kamus terlatih (zstd `ZSTD_compress_usingCDict`) untuk file kecil & teks
+- [ ] Dedup blok duplikat (index hash → referensi)
+- [ ] Paralelisme dekompresi
+- [ ] Fitur rilis: help lengkap, `--version` semver, cek integritas (`dwce verify`)
 
 ---
 
@@ -249,3 +299,4 @@ Error: gagal dekompres chunk zstd: Data corruption detected   # exit 1
 | 2026-11-25 | Phase 0 selesai: fondasi CLI + zstd, test lolos, rasio 8.52:1 terverifikasi |
 | 2026-11-25 | Phase 1 selesai: deteksi tipe & seleksi adaptif, JPEG/ZIP dilewati, 9 test lolos |
 | 2026-11-25 | Phase 2 selesai: format container `.dwce` (header+index+chunk+footer), CRC32+SHA-256, store jadi chunk, 12 test lolos |
+| 2026-11-25 | Phase 3 selesai: kompresi paralel chunk (`--jobs`, rayon), 200MB 1.9× lebih cepat, output byte-identik, 12 test lolos, clippy bersih |

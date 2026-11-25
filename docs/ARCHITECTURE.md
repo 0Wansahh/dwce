@@ -54,6 +54,28 @@ Manfaat format ini:
 > **Status:** format `.dwce` sudah diimplementasikan di `src/container.rs`
 > (Phase 2). Output CLI sekarang `.dwce`, menggantikan raw `.zst` Phase 0.
 
+### Alur Kompresi Paralel (Phase 3)
+
+```
+baca input  →  wave berisi `jobs` chunk (4 MiB / chunk, dibaca berurutan)
+                    │
+                    ▼  par_iter() — 1 chunk per thread
+              [zstd | store] per chunk  →  (data, len, len_asli, algo, crc)
+                    │
+                    ▼  ditulis BERURUTAN (urutan asli dipertahankan)
+              index dipatch + hash di-finalisasi  →  file .dwce
+```
+
+- **Deterministik**: hasil `--jobs N` **byte-identik** dengan `--jobs 1`
+  (terverifikasi dengan `cmp`). Tidak ada non-determinisme.
+- **Wave**: baca `jobs` chunk sekaligus, paralelkan, tulis berurutan. Memori
+  = O(jobs × CHUNK_SIZE + output), wajar untuk kompresi paralel.
+- **Memori per thread**: tiap thread punya konteks zstd sendiri, jadi RSS naik
+  seiring `--jobs` (200MB: 96MB → 366MB di 4 thread). Ini trade-off kecepatan
+  vs memori yang disengaja; `--jobs` bisa dibatasi.
+- **Dekompresi tetap serial** (zstd decode cepat, biasanya terikat I/O) — kandidat
+  Phase 4 jika terbukti bottleneck.
+
 ## Struktur Modul yang Direncanakan
 
 ```
