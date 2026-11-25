@@ -39,6 +39,7 @@ const FOOTER: usize = 8;
 /// Identitas algoritma per chunk.
 const ALGO_STORE: u8 = 0;
 const ALGO_ZSTD: u8 = 1;
+const ALGO_XZ: u8 = 2;
 /// Ukuran chunk (4 MiB) — keseimbangan antara rasio dan paralelisme.
 pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
@@ -243,7 +244,7 @@ fn compress_chunk(
                 zstd::stream::encode_all(chunk, level).context("gagal kompres chunk zstd")?;
             let len = compressed.len() as u64;
             if len >= uncompressed_len {
-                // Tidak membengkak: simpan mentah.
+                // Tidak membengsak: simpan mentah.
                 Ok((
                     chunk.to_vec(),
                     uncompressed_len,
@@ -253,6 +254,46 @@ fn compress_chunk(
                 ))
             } else {
                 Ok((compressed, len, uncompressed_len, ALGO_ZSTD, crc))
+            }
+        }
+        Algorithm::Xz => {
+            // Gunakan command-line `xz` untuk kompresi.
+            // Baca chunk dari stdin, tulis hasil terkompresi ke stdout.
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("xz")
+                .args(["-", "-"]) // baca dari stdin, tulis ke stdout
+                .arg(format!("-{}", level.clamp(0, 9))) // level 0-9
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context("gagal menjalankan perintah xz")?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                stdin
+                    .write_all(chunk)
+                    .context("gagal menulis chunk ke stdin xz")?;
+            }
+            let output = child.wait_with_output().context("gagal menunggu xz")?;
+            if !output.status.success() {
+                return Err(anyhow::anyhow!(
+                    "gagal kompresi xz: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let compressed = output.stdout;
+            let len = compressed.len() as u64;
+            if len >= uncompressed_len {
+                // Tidak membengsak: simpan mentah.
+                Ok((
+                    chunk.to_vec(),
+                    uncompressed_len,
+                    uncompressed_len,
+                    ALGO_STORE,
+                    crc,
+                ))
+            } else {
+                Ok((compressed, len, uncompressed_len, ALGO_XZ, crc))
             }
         }
     }
@@ -348,6 +389,32 @@ fn read_chunk_data(file: &File, entry: &[u8], chunk: usize) -> Result<Vec<u8>> {
         ALGO_STORE => compressed,
         ALGO_ZSTD => zstd::stream::decode_all(&compressed[..])
             .with_context(|| format!("gagal dekompres chunk {chunk}"))?,
+        ALGO_XZ => {
+            // Gunakan command-line `xz` untuk dekompresi
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("xz")
+                .args(["-d", "-c"]) // dekompress, tulis ke stdout
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| "gagal menjalankan perintah xz".to_string())?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                stdin
+                    .write_all(&compressed)
+                    .context("gagal menulis stdin xz")?;
+            }
+            let output = child.wait_with_output().context("gagal tunggu xz")?;
+            if !output.status.success() {
+                return Err(anyhow::anyhow!(
+                    "gagal dekompresi xz chunk {}: {}",
+                    chunk,
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            output.stdout
+        }
         other => bail!("algoritma chunk tidak dikenal: {other}"),
     };
     if data.len() as u64 != uncompressed_len {

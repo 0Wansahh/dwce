@@ -11,6 +11,8 @@ use crate::detector::FileType;
 pub enum Algorithm {
     /// Kompresi zstd (cepat + rasio bagus, default).
     Zstd,
+    /// Kompresi xz/lzma (rasio kompresi terbaik, lebih lambat).
+    Xz,
     /// Tanpa kompresi — data sudah terkompresi, simpan apa adanya.
     Store,
 }
@@ -20,8 +22,22 @@ impl Algorithm {
     pub fn name(&self) -> &'static str {
         match self {
             Algorithm::Zstd => "zstd",
+            Algorithm::Xz => "xz",
             Algorithm::Store => "store",
         }
+    }
+}
+
+impl std::str::FromStr for Algorithm {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_lowercase().as_str() {
+            "zstd" => Algorithm::Zstd,
+            "xz" => Algorithm::Xz,
+            "store" | "" => Algorithm::Store,
+            other => anyhow::bail!("algoritma tidak dikenal: {other}"),
+        })
     }
 }
 

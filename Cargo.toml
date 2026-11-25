@@ -12,6 +12,7 @@ rayon = "1.10"
 anyhow = "1"
 sha2 = "0.10"
 crc32fast = "1"
+walkdir = "2"
 
 [dev-dependencies]
 tempfile = "3"

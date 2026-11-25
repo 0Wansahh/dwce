@@ -2,11 +2,15 @@
 //!
 //! Phase 1: deteksi tipe & seleksi adaptif.
 //! Phase 2: format container `.dwce` (header + index + chunks + footer).
+//! Phase 6: dukung kompresi folder (rekursif) via stream tar internal.
 
 pub mod container;
 pub mod detector;
+pub mod dir;
 pub mod selector;
 
+use crate::dir::format_size;
+use crate::selector::Algorithm;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -25,9 +29,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Kompres file menjadi container .dwce (adaptif).
+    /// Kompres file/folder menjadi container .dwce (adaptif).
     Compress {
-        /// File input yang mau dikompres.
+        /// File atau folder input yang mau dikompres.
         input: PathBuf,
         /// File output. Default: nama input + ".dwce".
         #[arg(short, long)]
@@ -38,17 +42,27 @@ enum Commands {
         /// Jumlah thread kompresi paralel. Default: semua core.
         #[arg(short, long, default_value_t = default_jobs())]
         jobs: usize,
+        /// Algoritma kompresi: zstd (cepat), xz (rasio terbaik), store (tidak dikompresi).
+        /// Jika tidak diisi, DWCE akan memilih otomatis berdasarkan tipe file.
+        #[arg(short, long)]
+        algorithm: Option<String>,
+        /// Input adalah folder: rekursif kompres semua file menjadi satu container.
+        #[arg(short, long)]
+        directory: bool,
     },
     /// Dekompres container .dwce.
     Decompress {
         /// File input (hasil kompresi DWCE) yang mau didekompres.
         input: PathBuf,
-        /// File output. Default: nama file asli yang tersimpan di header.
+        /// File/output folder. Default: nama file asli yang tersimpan di header.
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Jumlah thread dekompresi paralel. Default: semua core.
         #[arg(short, long, default_value_t = default_jobs())]
         jobs: usize,
+        /// Container dibuat dari folder (output sebagai folder, bukan file tunggal).
+        #[arg(short, long)]
+        directory: bool,
     },
     /// Verifikasi integritas container .dwce (tanpa menulis file apa pun).
     Verify {
@@ -69,9 +83,29 @@ impl Cli {
                 output,
                 level,
                 jobs,
+                algorithm,
+                directory,
             } => {
+                if *directory {
+                    // Folder mode: tidak perlu deteksi tipe file tunggal.
+                    let out = output
+                        .clone()
+                        .unwrap_or_else(|| default_compress_path(input));
+                    let report = dir::compress_dir(input, &out, *level, *jobs)?;
+                    println!("Thread: {}", jobs);
+                    println!(
+                        "Kompres berhasil: {} -> {} ({} file)",
+                        input.display(),
+                        out.display(),
+                        report.total_files
+                    );
+                    return Ok(());
+                }
                 let file_type = detector::detect(input)?;
-                let algorithm = selector::select(file_type);
+                let algorithm = match &algorithm {
+                    Some(a) => a.parse::<Algorithm>().unwrap_or(Algorithm::Zstd),
+                    None => selector::select(file_type),
+                };
                 let output = output
                     .clone()
                     .unwrap_or_else(|| default_compress_path(input));
@@ -102,7 +136,28 @@ impl Cli {
                 input,
                 output,
                 jobs,
+                directory,
             } => {
+                if *directory {
+                    let out_dir = output
+                        .clone()
+                        .unwrap_or_else(|| {
+                            input
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "extracted".to_string())
+                                .into()
+                        });
+                    let report = dir::decompress_dir(input, &out_dir, *jobs)?;
+                    println!(
+                        "Dekompres berhasil: {} -> {} ({} file, {} bytes)",
+                        input.display(),
+                        out_dir.display(),
+                        report.total_files,
+                        format_size(report.total_original_size)
+                    );
+                    return Ok(());
+                }
                 let out = container::decompress_file(input, output.as_deref(), *jobs)?;
                 let in_size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
                 let out_size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);

@@ -1,1 +1,26 @@
+# Rust build artifacts
 /target
+**/*.log
+Cargo.lock
+
+# Compiled binaries (released)
+**/*.exe
+**/*.dylib
+**/*.so
+**/*.dll
+
+# DWCE test artifacts & generated archives
+*.dwce
+test-*.bin
+test-*
+/tmp/*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor
+.idea/
+.vscode/
+*.swp
+*~
