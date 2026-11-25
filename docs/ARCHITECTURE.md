@@ -73,8 +73,29 @@ baca input  →  wave berisi `jobs` chunk (4 MiB / chunk, dibaca berurutan)
 - **Memori per thread**: tiap thread punya konteks zstd sendiri, jadi RSS naik
   seiring `--jobs` (200MB: 96MB → 366MB di 4 thread). Ini trade-off kecepatan
   vs memori yang disengaja; `--jobs` bisa dibatasi.
-- **Dekompresi tetap serial** (zstd decode cepat, biasanya terikat I/O) — kandidat
-  Phase 4 jika terbukti bottleneck.
+
+### Alur Dekompresi Paralel (Phase 4)
+
+```text
+buka file  →  read_container(): validasi magic/versi/CRC index + konsistensi ukuran
+                    │
+                    ▼  for_each_chunk_parallel — wave berisi `jobs` chunk
+              [zstd | store] per chunk, dibaca via positioned read (read_exact_at)
+                    │  par_iter() — 1 chunk per thread, urutan dipertahankan
+                    ▼  ditulis BERURUTAN (atau di-hash saja utk `verify`)
+              CRC32 per chunk + SHA-256 seluruh data diverifikasi
+```
+
+- **Positioned read (`read_exact_at` / `seek_read` di Windows)**: tiap thread
+  membaca chunk-nya dari offset tetap tanpa seek — tidak ada race posisi file,
+  tidak perlu `try_clone` (yang berbagi offset di Unix).
+- **Wave, bukan seluruh file di memori**: memori terbatas ke `jobs × CHUNK_SIZE`,
+  mempertahankan janji *streaming* untuk file besar.
+- **Deterministik**: output dekompresi `--jobs 8` **byte-identik** dengan
+  `--jobs 1` (uji `parallel_decompression_is_deterministic`).
+- **`dwce verify`**: operasi baca-saja (tanpa menulis output) — membaca &
+  mendekompres setiap chunk untuk memeriksa CRC32 per chunk dan SHA-256
+  seluruh data asli; cocok untuk pengecekan arsip sebelum restorasi.
 
 ## Struktur Modul yang Direncanakan
 
@@ -108,4 +129,6 @@ src/
 | 0 | Fondasi: CLI + zstd | ✅ Selesai |
 | 1 | Deteksi tipe & seleksi adaptif | ✅ Selesai |
 | 2 | Format container `.dwce` + chunk | ✅ Selesai |
-| 3 | Paralelisme, kamus, dedup, benchmark, dokumentasi publik | ⏳ Berikutnya |
+| 3 | Paralelisme kompresi, benchmark, dokumentasi publik | ✅ Selesai |
+| 4 | Release track: dekompresi paralel, `verify`, `--version`/help | ✅ Selesai |
+| 5 | Kamus terlatih, dedup blok | ⏳ Berikutnya |

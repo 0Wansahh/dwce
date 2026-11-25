@@ -34,7 +34,7 @@ fn compress_already_compressed_stored_raw() {
     let container = dir.path().join("photo.jpg.dwce");
     assert!(container.exists(), "container harus dibuat");
     let restored = dir.path().join("photo_out.jpg");
-    dwce::container::decompress_file(&container, Some(&restored)).unwrap();
+    dwce::container::decompress_file(&container, Some(&restored), 4).unwrap();
     assert_eq!(fs::read(&restored).unwrap(), content, "isi harus identik");
 }
 

@@ -46,6 +46,17 @@ enum Commands {
         /// File output. Default: nama file asli yang tersimpan di header.
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Jumlah thread dekompresi paralel. Default: semua core.
+        #[arg(short, long, default_value_t = default_jobs())]
+        jobs: usize,
+    },
+    /// Verifikasi integritas container .dwce (tanpa menulis file apa pun).
+    Verify {
+        /// File container .dwce yang mau diverifikasi.
+        input: PathBuf,
+        /// Jumlah thread verifikasi paralel. Default: semua core.
+        #[arg(short, long, default_value_t = default_jobs())]
+        jobs: usize,
     },
 }
 
@@ -87,8 +98,12 @@ impl Cli {
                 );
                 Ok(())
             }
-            Commands::Decompress { input, output } => {
-                let out = container::decompress_file(input, output.as_deref())?;
+            Commands::Decompress {
+                input,
+                output,
+                jobs,
+            } => {
+                let out = container::decompress_file(input, output.as_deref(), *jobs)?;
                 let in_size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
                 let out_size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
                 println!("Ukuran: {in_size} -> {out_size} bytes (hasil terverifikasi SHA-256 ✓)");
@@ -97,6 +112,15 @@ impl Cli {
                     input.display(),
                     out.display()
                 );
+                Ok(())
+            }
+            Commands::Verify { input, jobs } => {
+                let report = container::verify_file(input, *jobs)?;
+                println!("Ukuran container: {} bytes", report.compressed_size);
+                println!("Ukuran asli: {} bytes", report.original_size);
+                println!("Chunk: {}", report.chunk_count);
+                println!("Thread: {jobs}");
+                println!("Verifikasi OK ✓ (CRC32 per chunk + SHA-256 seluruh data)");
                 Ok(())
             }
         }

@@ -6,12 +6,13 @@ Diperbarui setiap ada perubahan.
 
 ## Ringkasan Status
 
-- **Phase aktif:** Phase 3 (paralelisme, benchmark, persiapan rilis) — **selesai** ✅
-- **Phase berikutnya:** Phase 4 (kamus terlatih & dedup blok)
-- **Kualitas:** build bersih, 12 test lolos (7 unit + 5 integrasi), `cargo clippy` bersih
+- **Phase aktif:** Phase 4 (release track: dekompresi paralel, `verify`, versi) — **selesai** ✅
+- **Phase berikutnya:** Phase 5 (kamus terlatih & dedup blok)
+- **Kualitas:** build bersih, 15 test lolos (10 unit + 5 integrasi), `cargo clippy` bersih
 - **Hasil nyata:** 34.3MB log → 4.17MB (rasio **8.23:1**, hemat 87.9%), `cmp` identik ✓
 - **Integritas:** CRC32 per chunk + SHA-256 seluruh data, korupsi terdeteksi & ditolak ✅
 - **Paralelisme:** kompresi 200MB 1.9× lebih cepat (6.04s → 3.18s, 4 core), hasil byte-identik ✅
+- **Release track:** dekompresi paralel byte-identik dengan serial, `dwce verify` OK/tolak korupsi, `--version` = `dwce 0.4.0` ✅
 
 ---
 
@@ -281,14 +282,73 @@ $ cmp serial.dwce parallel.dwce && echo IDENTIK ✓
 
 ---
 
+## Phase 4 — Release Track: Dekompresi Paralel, `verify`, Versi
+
+### Yang Dibangun
+
+- **Dekompresi paralel per gelombang** (`src/container.rs`): helper
+  `for_each_chunk_parallel` memakai **positioned read** (`read_exact_at`,
+  `std::os::unix::fs::FileExt` / `seek_read` di Windows) sehingga setiap thread
+  membaca chunk-nya sendiri tanpa seek/posisi bersama. Chunk diproses dalam
+  gelombang sebesar `jobs`, di-parallel-kan lewat `par_iter()`, lalu ditulis
+  **berurutan** — output **byte-identik** dengan dekompresi serial. Memori
+  terbatas ke `jobs × CHUNK_SIZE`.
+- **`read_container`** difaktorkan: validasi magic/versi/CRC index + konsistensi
+  total ukuran asli di index vs header (menangkap index terpotong).
+- **`dwce verify`** (`src/lib.rs` + `verify_file`): cek integritas container
+  **tanpa menulis file** — CRC32 per chunk + SHA-256 seluruh data. Mengembalikan
+  `VerifyReport` (chunk_count, original_size, compressed_size).
+- **`--version`**: otomatis dari `Cargo.toml` via clap (`dwce 0.4.0`);
+  `--help` mencantumkan `compress`/`decompress`/`verify`.
+- **Versi bump** ke `0.4.0` (SemVer).
+
+### Bukti Nyata (mesin ini)
+
+```bash
+$ dwce --version
+dwce 0.4.0
+
+# Siklus nyata 8.32MB (2 chunk), 8 thread:
+$ dwce compress big2.dat -j 8
+$ dwce verify big2.dat.dwce -j 8
+Ukuran container: 1000903 bytes
+Ukuran asli: 8320000 bytes
+Chunk: 2
+Verifikasi OK ✓ (CRC32 per chunk + SHA-256 seluruh data)
+
+$ dwce decompress big2.dat.dwce -o restored2.dat -j 8
+$ cmp big2.dat restored2.dat && echo IDENTIK ✓   # byte-identik
+
+# Korupsi 1 byte ditolak verify (exit 1):
+$ dwce verify korup.dwce -j 8
+Error: chunk 1 rusak (checksum tidak cocok)
+```
+
+**Test:** `cargo test` → **15 lolos** (10 unit + 5 integrasi), termasuk
+`parallel_decompression_is_deterministic` (jobs=1 vs jobs=8, `cmp` sama) dan
+`verify_detects_corruption`.
+
+### Keputusan Desain
+
+- **Positioned read, bukan `seek`**: `read_exact_at` (`&File`, thread-safe)
+  menghindari race posisi file antar thread — setiap chunk dibaca dari offset
+  tetapnya. Tidak perlu `try_clone` (yang justru berbagi offset di Unix).
+- **Wave, bukan seluruh file di memori**: dekompresi paralel tidak memuat
+  container penuh; gelombang `jobs` chunk membatasi memori ke `jobs × CHUNK_SIZE`,
+  mempertahankan janji *streaming* untuk file besar.
+- **`verify` terpisah dari `decompress`**: verifikasi adalah operasi baca-saja
+  (tidak menulis output), berguna untuk pengecekan arsip sebelum restorasi.
+- **Kamus & dedup tetap ditunda**: Phase 4 fokus menstabilkan rilis; perubahan
+  format untuk kamus akan jadi evolusi format tersendiri di Phase 5.
+
+---
+
 ## Backlog / Phase Berikutnya
 
-### Phase 4 — Kamus & Dedup
+### Phase 5 — Kamus & Dedup
 
 - [ ] Kamus terlatih (zstd `ZSTD_compress_usingCDict`) untuk file kecil & teks
 - [ ] Dedup blok duplikat (index hash → referensi)
-- [ ] Paralelisme dekompresi
-- [ ] Fitur rilis: help lengkap, `--version` semver, cek integritas (`dwce verify`)
 
 ---
 
@@ -300,3 +360,4 @@ $ cmp serial.dwce parallel.dwce && echo IDENTIK ✓
 | 2026-11-25 | Phase 1 selesai: deteksi tipe & seleksi adaptif, JPEG/ZIP dilewati, 9 test lolos |
 | 2026-11-25 | Phase 2 selesai: format container `.dwce` (header+index+chunk+footer), CRC32+SHA-256, store jadi chunk, 12 test lolos |
 | 2026-11-25 | Phase 3 selesai: kompresi paralel chunk (`--jobs`, rayon), 200MB 1.9× lebih cepat, output byte-identik, 12 test lolos, clippy bersih |
+| 2026-11-25 | Phase 4 selesai: dekompresi paralel (positioned read, wave), `dwce verify`, `--version` 0.4.0, 15 test lolos |

@@ -3,6 +3,27 @@
 Semua perubahan penting tercatat di sini, mengikuti [Keep a Changelog](https://keepachangelog.com/).
 Format: [SemVer](https://semver.org/).
 
+## [0.4.0] — 2026-11-25
+
+### Added
+- Dekompresi **paralel** per gelombang (`for_each_chunk_parallel`, `--jobs N`
+  pada `decompress`) — output deterministik, byte-identik dengan serial.
+- Perintah `dwce verify`: cek integritas container tanpa menulis file
+  (CRC32 per chunk + SHA-256 seluruh data + konsistensi ukuran di index).
+- `VerifyReport` (chunk_count, original_size, compressed_size) untuk hasil verify.
+- `--version` otomatis dari `Cargo.toml` (`dwce 0.4.0`) via clap.
+
+### Changed
+- `decompress_file(input, output)` → `decompress_file(input, output, jobs)`.
+- `read_container` memakai positioned read (`read_exact_at`) sehingga header,
+  index, dan chunk bisa dibaca paralel tanpa seek/posisi bersama.
+- Pemeriksaan struktur: total panjang asli di index harus sama dengan header
+  (menangkap index yang terpotong/dirancang buruk).
+
+### Fixed
+- Tidak ada regresi: 15 test lulus (10 unit + 5 integrasi), termasuk
+  `parallel_decompression_is_deterministic` dan `verify_detects_corruption`.
+
 ## [0.3.0] — 2026-11-25
 
 ### Added
