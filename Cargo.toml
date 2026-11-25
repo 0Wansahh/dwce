@@ -1,0 +1,19 @@
+[package]
+name = "dwce"
+version = "0.1.0"
+edition = "2024"
+description = "DWan Compression Engine — CLI kompresi file adaptif multi-algoritma"
+authors = ["wansahh"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+zstd = "0.13"
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
