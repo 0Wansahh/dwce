@@ -104,20 +104,18 @@ pub fn compress_dir(
 
     let total_size = entries.iter().map(|e| e.original_size).sum::<u64>();
 
-    // Simpan stream tar ke file sementara, lalu kompres via pipeline normal.
-    let tmp = out_container.with_extension("tmp.tar");
-    fs::write(&tmp, &tar_buf).context("gagal menulis sementara stream tar")?;
-
-    let report = container::compress_file(
-        &tmp,
+    // Streaming: kompres buffer tar langsung ke container tanpa file sementara.
+    let root_name = root.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dir.tar");
+    let report = container::compress_bytes(
+        &tar_buf,
         out_container,
+        root_name,
         crate::selector::Algorithm::Zstd,
         level,
         jobs,
-    )
-    .context("gagal mengompres stream tar ke container")?;
-
-    fs::remove_file(&tmp).ok();
+    ).context("gagal mengompres stream tar ke container")?;
 
     println!(
         "Folder {} berisi {} file, total {} bytes",
@@ -266,16 +264,9 @@ fn read_field_octal(header: &[u8], start: usize, len: usize) -> u64 {
 /// 2. Parse header tar untuk menemukan posisi tiap file.
 /// 3. Extract setiap file sesuai metadata ke output_dir.
 pub fn decompress_dir(input: &Path, output_dir: &Path, jobs: usize) -> Result<DirReport> {
-    // Step 1: dekompres container ke file sementara (tar stream mentah).
-    let tmp = output_dir
-        .parent()
-        .map(|p| p.join(".dwce_tmp.tar"))
-        .unwrap_or_else(|| PathBuf::from(".dwce_tmp.tar"));
-    let restored = container::decompress_file(input, Some(&tmp), jobs)
-        .context("gagal dekompresi container")?;
-
-    let raw = fs::read(&restored).context("gagal membaca hasil dekompresi")?;
-    fs::remove_file(&restored).ok();
+    // Streaming: dekompres container langsung ke memori tanpa file sementara.
+    let raw = container::decompress_to_bytes(input, jobs)
+        .context("gagal dekompresi container ke memori")?;
 
     // Step 2: parse stream tar untuk menemukan semua file.
     let files = parse_tar_manifest(&raw)?;

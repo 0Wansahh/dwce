@@ -515,6 +515,156 @@ pub fn decompress_file(input: &Path, output: Option<&Path>, jobs: usize) -> Resu
     Ok(out_path)
 }
 
+/// Kompres buffer in-memory menjadi container `.dwce`.
+///
+/// Versi streaming: tidak memerlukan file input di disk. Cocok untuk
+/// pipeline yang menghasilkan data langsung di memori (mis. stream tar
+/// dari folder) agar tidak perlu menulis file sementara ke storage.
+pub fn compress_bytes(
+    data: &[u8],
+    output: &Path,
+    filename: &str,
+    algorithm: Algorithm,
+    level: i32,
+    jobs: usize,
+) -> Result<CompressReport> {
+    let original_size = data.len() as u64;
+    let chunk_count = if original_size == 0 {
+        0
+    } else {
+        original_size.div_ceil(CHUNK_SIZE as u64) as u32
+    };
+
+    let filename_bytes = filename.as_bytes();
+    let header_size = HEADER_FIXED + filename_bytes.len();
+    let index_size = chunk_count as usize * INDEX_ENTRY;
+    let data_start = (header_size + index_size) as u64;
+
+    let mut out = BufWriter::new(File::create(output)?);
+
+    let mut header = vec![0u8; header_size];
+    header[0..4].copy_from_slice(MAGIC);
+    header[4] = VERSION;
+    header[8..16].copy_from_slice(&original_size.to_le_bytes());
+    header[16..20].copy_from_slice(&chunk_count.to_le_bytes());
+    header[20..22].copy_from_slice(&(filename_bytes.len() as u16).to_le_bytes());
+    header[54..].copy_from_slice(filename_bytes);
+    out.write_all(&header)?;
+
+    out.write_all(&vec![0u8; index_size])?;
+
+    let jobs = jobs.max(1);
+    let wave = jobs;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build()
+        .context("gagal membuat thread pool")?;
+
+    let reader = std::io::Cursor::new(data);
+    let index = Vec::with_capacity(chunk_count as usize * INDEX_ENTRY);
+    let hasher = Sha256::new();
+    let offset = data_start;
+    let stored_chunks: u32 = 0;
+
+    let (mut out, hasher, index, stored_chunks, offset) = pool.install(|| {
+        let mut reader = reader;
+        let mut out = out;
+        let mut hasher = hasher;
+        let mut index = index;
+        let mut offset = offset;
+        let mut stored_chunks = stored_chunks;
+        let mut buf = vec![0u8; CHUNK_SIZE];
+
+        loop {
+            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(wave);
+            while batch.len() < wave {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                batch.push(buf[..n].to_vec());
+            }
+            if batch.is_empty() {
+                break;
+            }
+
+            let results: Vec<(Vec<u8>, u64, u64, u8, u32)> = batch
+                .par_iter()
+                .map(|chunk| compress_chunk(chunk, algorithm, level))
+                .collect::<Result<_>>()?;
+
+            for (compressed_data, compressed_len, uncompressed_len, algo_id, crc) in results {
+                out.write_all(&compressed_data)?;
+
+                let mut entry = [0u8; INDEX_ENTRY];
+                entry[0..8].copy_from_slice(&offset.to_le_bytes());
+                entry[8..16].copy_from_slice(&compressed_len.to_le_bytes());
+                entry[16..24].copy_from_slice(&uncompressed_len.to_le_bytes());
+                entry[24..28].copy_from_slice(&crc.to_le_bytes());
+                entry[28] = algo_id;
+                index.extend_from_slice(&entry);
+
+                if algo_id == ALGO_STORE {
+                    stored_chunks += 1;
+                }
+                offset += compressed_len;
+            }
+        }
+        Ok::<_, anyhow::Error>((out, hasher, index, stored_chunks, offset))
+    })?;
+
+    let hash = hasher.finalize();
+    out.seek(SeekFrom::Start(22))?;
+    out.write_all(&hash)?;
+    out.seek(SeekFrom::Start(
+        (HEADER_FIXED + filename_bytes.len()) as u64,
+    ))?;
+    out.write_all(&index)?;
+
+    out.seek(SeekFrom::End(0))?;
+    let index_crc = crc32fast::hash(&index);
+    let mut footer = [0u8; FOOTER];
+    footer[0..4].copy_from_slice(&index_crc.to_le_bytes());
+    footer[4..8].copy_from_slice(MAGIC_TAIL);
+    out.write_all(&footer)?;
+    out.flush()?;
+
+    Ok(CompressReport {
+        original_size,
+        compressed_size: offset,
+        chunk_count,
+        stored_chunks,
+    })
+}
+
+/// Dekompres container `.dwce` dan kembalikan seluruh data in-memory.
+///
+/// Tidak menulis file sementara ke disk — data di-return langsung sebagai
+/// `Vec<u8>`. Cocok untuk pipeline yang butuh data mentah tanpa I/O disk.
+pub fn decompress_to_bytes(input: &Path, jobs: usize) -> Result<Vec<u8>> {
+    let file = File::open(input)?;
+    let info = read_container(&file)?;
+
+    let mut data: Vec<u8> = Vec::with_capacity(info.original_size as usize);
+    let mut hasher = Sha256::new();
+    for_each_chunk_parallel(&file, &info, jobs, |chunk| {
+        hasher.update(chunk);
+        data.extend_from_slice(chunk);
+        Ok(())
+    })?;
+
+    let actual_hash: [u8; 32] = hasher.finalize().into();
+    if actual_hash != info.expected_hash {
+        bail!("integritas gagal: hash SHA-256 tidak cocok");
+    }
+    if data.len() as u64 != info.original_size {
+        bail!("ukuran hasil tidak cocok dengan header");
+    }
+
+    Ok(data)
+}
+
 /// Hasil verifikasi integritas container.
 pub struct VerifyReport {
     pub chunk_count: u32,
