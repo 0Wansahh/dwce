@@ -31,7 +31,7 @@ cargo --version   # must be >= 1.80
 ### Build from source
 
 ```bash
-git clone https://github.com/wansahh/dwce.git
+git clone https://github.com/0Wansahh/dwce.git
 cd dwce
 
 # Production build (LTO, stripped — recommended)
